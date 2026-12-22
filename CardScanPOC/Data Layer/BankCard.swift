@@ -8,10 +8,10 @@
 
 import Foundation
 
-enum CardBrand: CustomStringConvertible {
+enum CardBrand: CustomStringConvertible, Equatable {
     case visa
     case mastercard
-    case mizza
+    case meeza
     case unknown
 
     var description: String {
@@ -20,8 +20,8 @@ enum CardBrand: CustomStringConvertible {
             return "visa"
         case .mastercard:
             return "mastercard"
-        case .mizza:
-            return "mizza"
+        case .meeza:
+            return "meeza"
         case .unknown:
             return "unknown"
         }

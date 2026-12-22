@@ -80,134 +80,133 @@ final class CameraManager: NSObject, ObservableObject {
     
     // MARK: - Session Configuration
     private func configureSession() {
-
         sessionQueue.async { [weak self] in
-
-            guard let self = self else { return }
+            guard let self else { return }
             guard !self.isConfigured else { return }
 
-            self.session.beginConfiguration()
+            guard self.configureCaptureSession() else { return }
+            self.startSessionIfNeeded()
+        }
+    }
 
-            defer {
-                self.session.commitConfiguration()
+    /// Configures the capture session on `sessionQueue` and returns only after
+    /// the configuration transaction has been committed.
+    private func configureCaptureSession() -> Bool {
+        session.beginConfiguration()
+
+        defer {
+            session.commitConfiguration()
+        }
+
+        session.sessionPreset = .photo
+
+        guard let camera = AVCaptureDevice.default(
+            .builtInWideAngleCamera,
+            for: .video,
+            position: .back
+        ) else {
+            publishError("Back camera is unavailable.")
+            return false
+        }
+
+        cameraDevice = camera
+
+        do {
+            try camera.lockForConfiguration()
+
+            if camera.isFocusModeSupported(.continuousAutoFocus) {
+                camera.focusMode = .continuousAutoFocus
             }
 
-            self.session.sessionPreset = .photo
-
-            guard let camera = AVCaptureDevice.default(
-                .builtInWideAngleCamera,
-                for: .video,
-                position: .back
-            ) else {
-                self.publishError("Back camera is unavailable.")
-                return
+            if camera.isExposureModeSupported(.continuousAutoExposure) {
+                camera.exposureMode = .continuousAutoExposure
             }
 
-            self.cameraDevice = camera
-
-            do {
-                try camera.lockForConfiguration()
-
-                if camera.isFocusModeSupported(.continuousAutoFocus) {
-                    camera.focusMode = .continuousAutoFocus
-                }
-
-                if camera.isExposureModeSupported(.continuousAutoExposure) {
-                    camera.exposureMode = .continuousAutoExposure
-                }
-
-                if camera.isAutoFocusRangeRestrictionSupported {
-                    camera.autoFocusRangeRestriction = .near
-                }
-
-                camera.isSubjectAreaChangeMonitoringEnabled = true
-                camera.unlockForConfiguration()
-            } catch {
-                self.publishError("Unable to configure camera focus.")
+            if camera.isAutoFocusRangeRestrictionSupported {
+                camera.autoFocusRangeRestriction = .near
             }
 
-            do {
+            camera.isSubjectAreaChangeMonitoringEnabled = true
+            camera.unlockForConfiguration()
+        } catch {
+            publishError("Unable to configure camera focus.")
+        }
 
-                let input = try AVCaptureDeviceInput(
-                    device: camera
-                )
+        do {
+            let input = try AVCaptureDeviceInput(
+                device: camera
+            )
 
-                guard self.session.canAddInput(input) else {
-                    self.publishError("Cannot add camera input.")
-                    return
-                }
-
-                self.session.addInput(input)
-
-                // MARK: - Photo Output
-
-                guard self.session.canAddOutput(
-                    self.photoOutput
-                ) else {
-                    self.publishError("Cannot add photo output.")
-                    return
-                }
-
-                self.session.addOutput(self.photoOutput)
-
-                // MARK: - Video Output
-
-                self.videoOutput.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String:
-                        kCVPixelFormatType_32BGRA
-                ]
-
-                self.videoOutput.alwaysDiscardsLateVideoFrames = true
-
-                guard self.session.canAddOutput(
-                    self.videoOutput
-                ) else {
-                    self.publishError("Cannot add video output.")
-                    return
-                }
-
-                self.session.addOutput(self.videoOutput)
-
-                if let connection = self.videoOutput.connection(
-                    with: .video
-                ) {
-                    connection.videoOrientation = .portrait
-                }
-
-                if let connection = self.photoOutput.connection(
-                    with: .video
-                ) {
-                    connection.videoOrientation = .portrait
-                }
-
-                // MARK: - Video Delegate
-
-                DispatchQueue.main.async {
-                    self.videoOutput.setSampleBufferDelegate(
-                        self,
-                        queue: self.videoOutputQueue
-                    )
-                }
-
-                self.isConfigured = true
-
-                // MARK: - Start Session
-
-                if self.shouldRunSession {
-
-                    self.session.startRunning()
-                    self.focusOnFrameCenter()
-
-                    DispatchQueue.main.async {
-                        self.isSessionRunning =
-                            self.session.isRunning
-                    }
-                }
-
-            } catch {
-
-                self.publishError(error.localizedDescription)
+            guard session.canAddInput(input) else {
+                publishError("Cannot add camera input.")
+                return false
             }
+
+            session.addInput(input)
+
+            // MARK: - Photo Output
+
+            guard session.canAddOutput(photoOutput) else {
+                publishError("Cannot add photo output.")
+                return false
+            }
+
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+
+            // MARK: - Video Output
+
+            videoOutput.videoSettings = [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_32BGRA
+            ]
+
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+
+            guard session.canAddOutput(videoOutput) else {
+                publishError("Cannot add video output.")
+                return false
+            }
+
+            session.addOutput(videoOutput)
+
+            if let connection = videoOutput.connection(with: .video) {
+                connection.videoOrientation = .portrait
+            }
+
+            if let connection = photoOutput.connection(with: .video) {
+                connection.videoOrientation = .portrait
+            }
+
+            // MARK: - Video Delegate
+
+            videoOutput.setSampleBufferDelegate(
+                self,
+                queue: videoOutputQueue
+            )
+
+            isConfigured = true
+            return true
+        } catch {
+            publishError(error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Must be called on `sessionQueue`.
+    private func startSessionIfNeeded() {
+        guard shouldRunSession,
+              isConfigured,
+              !session.isRunning else {
+            return
+        }
+
+        session.startRunning()
+        focusOnFrameCenter()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isSessionRunning = self.session.isRunning
         }
     }
 
@@ -220,18 +219,7 @@ final class CameraManager: NSObject, ObservableObject {
             guard let self = self else { return }
 
             self.shouldRunSession = true
-
-            guard self.isConfigured,
-                  !self.session.isRunning else {
-                return
-            }
-
-            self.session.startRunning()
-            self.focusOnFrameCenter()
-
-            DispatchQueue.main.async {
-                self.isSessionRunning = self.session.isRunning
-            }
+            self.startSessionIfNeeded()
         }
     }
 
@@ -270,6 +258,7 @@ final class CameraManager: NSObject, ObservableObject {
             }
             
             let settings = AVCapturePhotoSettings()
+            settings.photoQualityPrioritization = .quality
             
             let delegate = PhotoCaptureDelegate {
                 [weak self] image in

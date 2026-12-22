@@ -28,7 +28,7 @@ final class CardScannerViewModel: ObservableObject {
     private let bankCardRecognizer = BankCardRecognizer()
 
     private var stableFrameCount = 0
-    private let requiredStableFrames = 1
+    private let requiredStableFrames = 5
 
     init() {
 
